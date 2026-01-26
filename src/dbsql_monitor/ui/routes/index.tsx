@@ -1,54 +1,63 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import Navbar from "@/components/apx/navbar";
-import { BubbleBackground } from "@/components/backgrounds/bubble";
+import { Suspense } from "react";
+import { ErrorBoundary } from "react-error-boundary";
+import { WarehouseNav } from "@/components/warehouses/warehouse-nav";
+import {
+  useWarehouseSettings,
+  WarehouseSettingsMenu,
+} from "@/components/warehouses/warehouse-settings";
+import {
+  WarehouseList,
+  WarehouseListSkeleton,
+} from "@/components/warehouses/warehouse-list";
 
 export const Route = createFileRoute("/")({
   component: () => <Index />,
 });
 
 function Index() {
+  const { settings, updateSettings, rangeOptions } = useWarehouseSettings();
+
   return (
-    <div className="relative h-screen w-screen overflow-hidden flex flex-col">
-      {/* Navbar */}
-      <Navbar />
-
-      {/* Main content - 2 columns */}
-      <main className="flex-1 grid md:grid-cols-2">
-        {/* Left column - Gradient only */}
-        <BubbleBackground interactive />
-
-        {/* Right column - Content */}
-        <div className="relative flex flex-col items-center justify-center p-8 md:p-12 border-l">
-          <div className="max-w-lg space-y-8 text-center">
-            <h1 className="text-5xl md:text-6xl lg:text-7xl font-bold">
-              Welcome to {__APP_NAME__}
-            </h1>
-          </div>
-
-          {/* APX Card Button - Bottom Right */}
-          <a
-            href="https://github.com/databricks-solutions/apx"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="absolute bottom-12 right-2 w-38 group"
+    <div className="min-h-screen bg-background text-foreground font-mono">
+      <Navbar
+        leftContent={
+          <Link
+            to="/"
+            className="text-sm font-semibold tracking-tight text-foreground transition hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            aria-label="Back to warehouses"
           >
-            <div className="flex items-center gap-3 px-4 py-3 rounded-lg border bg-card hover:bg-accent transition-colors">
-              <img
-                src="https://raw.githubusercontent.com/databricks-solutions/apx/refs/heads/main/assets/logo.svg"
-                className="h-8 w-8"
-                alt="apx logo"
-              />
-              <div className="flex flex-col items-start text-balance">
-                <span className="text-xs font-medium">Built with</span>
-                <span className="text-sm font-semibold">apx</span>
-              </div>
-            </div>
-          </a>
-        </div>
-      </main>
+            {__APP_NAME__}
+          </Link>
+        }
+        rightContent={
+          <div className="flex items-center gap-4">
+            <WarehouseNav />
+            <WarehouseSettingsMenu
+              settings={settings}
+              onChange={updateSettings}
+              rangeOptions={rangeOptions}
+            />
+          </div>
+        }
+        className="font-mono"
+        containerClassName="h-10 px-6"
+      />
 
-      {/* Background */}
-      <div className="absolute inset-0 -z-10 h-full w-full bg-background" />
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-6 py-8">
+        <ErrorBoundary
+          fallback={
+            <div className="rounded-2xl border bg-card/70 p-6 text-sm text-destructive">
+              Unable to load warehouses.
+            </div>
+          }
+        >
+          <Suspense fallback={<WarehouseListSkeleton />}>
+            <WarehouseList />
+          </Suspense>
+        </ErrorBoundary>
+      </main>
     </div>
   );
 }

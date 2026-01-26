@@ -20,6 +20,7 @@ class AppConfig(BaseSettings):
     )
     app_name: str = Field(default=app_name)
     api_prefix: str = Field(default=api_prefix)
+    databricks_org_id: str | None = Field(default=None)
 
     @property
     def static_assets_path(self) -> Path:
