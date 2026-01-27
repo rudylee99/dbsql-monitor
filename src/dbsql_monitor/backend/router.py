@@ -401,6 +401,17 @@ def warehouse_queries(
                 cache_hit_percent = 100.0
             elif read_bytes == 0:
                 cache_hit_percent = 0.0
+        queue_start_candidates = []
+        if metrics:
+            if metrics.overloading_queue_start_timestamp:
+                queue_start_candidates.append(metrics.overloading_queue_start_timestamp)
+            if metrics.provisioning_queue_start_timestamp:
+                queue_start_candidates.append(metrics.provisioning_queue_start_timestamp)
+        queue_start_ms = min(queue_start_candidates) if queue_start_candidates else None
+        queue_end_ms = start_ms if queue_start_ms and start_ms else None
+        if queue_start_ms and queue_end_ms and queue_end_ms <= queue_start_ms:
+            queue_start_ms = None
+            queue_end_ms = None
 
         query_source_label = None
         if query.query_source:
@@ -437,6 +448,8 @@ def warehouse_queries(
                 status=query.status.value if query.status else None,
                 start_time_ms=start_ms,
                 end_time_ms=end_ms,
+                queued_start_time_ms=queue_start_ms,
+                queued_end_time_ms=queue_end_ms,
                 user_name=query.user_name,
                 query_text=query.query_text,
                 source=query_source_label or query.client_application or "Unknown",

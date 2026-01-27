@@ -29,7 +29,9 @@ import {
   useWorkspaceContextSuspense,
   type WarehouseEndpointMetric,
   type WarehouseQuery,
+  type WarehouseQueriesPage,
 } from "@/components/warehouses/warehouse-metrics";
+import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 
 export const Route = createFileRoute("/warehouse/$warehouseId")({
   component: () => <WarehouseDetail />,
@@ -110,7 +112,8 @@ function WarehouseDetail() {
                 <WarehouseQueriesTimeline
                   warehouseId={warehouseId}
                   range={rangeState.displayRange}
-                  rangePreset={rangeState.rangePreset}
+                  basePreset={rangeState.basePreset}
+                  fetchRange={rangeState.baseRange}
                   maxTimelineSpans={settings.maxTimelineSpans}
                   selectedUser={selectedUser}
                   selectedSource={selectedSource}
@@ -130,8 +133,9 @@ function WarehouseDetail() {
             <Suspense fallback={<SummarySkeleton />}>
               <WarehouseSummaryPanel
                 warehouseId={warehouseId}
+                basePreset={rangeState.basePreset}
+                fetchRange={rangeState.baseRange}
                 range={rangeState.displayRange}
-                rangePreset={rangeState.rangePreset}
                 isZoomed={rangeState.isZoomed}
                 onUserSelect={(user) =>
                   setSelectedUser((current) => (current === user ? null : user))
@@ -214,6 +218,7 @@ type WarehouseRangeState = {
   rangePreset: RangeOption["id"] | "custom";
   basePreset: RangeOption["id"];
   selectedOption: RangeOption;
+  baseRange: { startMs: number; endMs: number };
   activeRange: { startMs: number; endMs: number };
   displayRange: { startMs: number; endMs: number };
   isZoomed: boolean;
@@ -250,6 +255,8 @@ function useWarehouseRange(defaultRangeHours: number): WarehouseRangeState {
     rangeOptions.find((option) => option.id === rangePreset) ??
     rangeOptions.find((option) => option.id === basePreset) ??
     rangeOptions[0];
+  const baseOption =
+    rangeOptions.find((option) => option.id === basePreset) ?? rangeOptions[0];
 
   useEffect(() => {
     if (rangePreset === "custom" && customRange) {
@@ -268,13 +275,12 @@ function useWarehouseRange(defaultRangeHours: number): WarehouseRangeState {
     setRangeAnchorMs(Date.now());
   }, [customRange, rangePreset, selectedOption.durationMs]);
 
+  const baseRange = {
+    startMs: rangeAnchorMs - baseOption.durationMs,
+    endMs: rangeAnchorMs,
+  };
   const activeRange =
-    rangePreset === "custom" && customRange
-      ? customRange
-      : {
-          startMs: rangeAnchorMs - selectedOption.durationMs,
-          endMs: rangeAnchorMs,
-        };
+    rangePreset === "custom" && customRange ? customRange : baseRange;
   const displayRange =
     rangePreset === "custom" && customRange ? customRange : activeRange;
   const isZoomed = rangePreset === "custom";
@@ -288,6 +294,7 @@ function useWarehouseRange(defaultRangeHours: number): WarehouseRangeState {
     rangePreset,
     basePreset,
     selectedOption,
+    baseRange,
     activeRange,
     displayRange,
     isZoomed,
@@ -359,6 +366,7 @@ function WarehouseMetrics({
   warehouseId: string;
   rangeState: WarehouseRangeState;
 }) {
+  const queryClient = useQueryClient();
   const statsSelector = selector<WarehouseStats>();
   const { data: stats } = useWarehouseStatsSuspense(warehouseId, {
     ...statsSelector,
@@ -369,26 +377,24 @@ function WarehouseMetrics({
     },
   });
   const {
-    rangePreset,
     activeRange,
     displayRange,
+    baseRange,
+    basePreset,
     setRangePreset,
     setCustomRange,
     resetZoom,
   } = rangeState;
   const metricsSelector = selector<WarehouseEndpointMetric[]>();
-  const rangeKey =
-    rangePreset === "custom"
-      ? [displayRange.startMs, displayRange.endMs]
-      : [rangePreset];
+  const rangeKey = [basePreset];
   const displayRangeMs = Math.max(1, displayRange.endMs - displayRange.startMs);
   const bucketMs = getBucketMs(displayRangeMs);
   const minFetchMs = Math.max(displayRangeMs, bucketMs);
   const paddingMs = Math.max(0, Math.ceil((minFetchMs - displayRangeMs) / 2));
   const metricsRange = rangeState.isZoomed
     ? {
-        startMs: Math.max(0, displayRange.startMs - paddingMs),
-        endMs: displayRange.endMs + paddingMs,
+        startMs: Math.max(0, baseRange.startMs),
+        endMs: baseRange.endMs,
       }
     : activeRange;
   const requestParams = {
@@ -415,7 +421,46 @@ function WarehouseMetrics({
   const currentQueued = stats.num_queued_commands ?? 0;
   const currentClusters = stats.num_active_clusters ?? 0;
   const safeMetrics = metrics.length > 0 ? metrics : [];
+  const derivedTimelineData = useMemo(() => {
+    if (!rangeState.isZoomed) {
+      return null;
+    }
+    const rangeMs = displayRange.endMs - displayRange.startMs;
+    if (rangeMs > 30 * 60 * 1000) {
+      return null;
+    }
+    const cached = queryClient.getQueryData<
+      InfiniteData<{ data: WarehouseQueriesPage }>
+    >([
+      "/api/warehouses",
+      warehouseId,
+      "queries",
+      basePreset,
+    ]);
+    const queries =
+      cached?.pages?.flatMap((page) => page.data?.queries ?? []) ?? [];
+    if (queries.length === 0) {
+      return null;
+    }
+    return buildQueryHistoryTimeline(
+      queries,
+      displayRange,
+      currentClusters,
+    );
+  }, [
+    basePreset,
+    currentClusters,
+    displayRange.endMs,
+    displayRange.startMs,
+    queryClient,
+    rangeState.isZoomed,
+    warehouseId,
+  ]);
+
   const timelineData = useMemo(() => {
+    if (derivedTimelineData) {
+      return derivedTimelineData;
+    }
     if (safeMetrics.length === 0) {
       return [
         {
@@ -450,6 +495,7 @@ function WarehouseMetrics({
     currentClusters,
     currentQueued,
     currentRunning,
+    derivedTimelineData,
     displayRange.endMs,
     displayRange.startMs,
     safeMetrics,
@@ -466,6 +512,7 @@ function WarehouseMetrics({
         completed: currentCompleted,
         clusters: currentClusters,
       }}
+      baseRange={baseRange}
       onZoom={(range) => {
         setCustomRange(range);
         setRangePreset("custom");
@@ -492,6 +539,7 @@ type MetricsTimelineProps = {
     completed: number;
     clusters: number;
   };
+  baseRange: { startMs: number; endMs: number };
   onZoom: (range: { startMs: number; endMs: number }) => void;
   onResetZoom: () => void;
 };
@@ -499,6 +547,7 @@ type MetricsTimelineProps = {
 function MetricsTimeline({
   data,
   current,
+  baseRange,
   onZoom,
   onResetZoom,
 }: MetricsTimelineProps) {
@@ -511,6 +560,10 @@ function MetricsTimeline({
   } | null>(null);
   const [dragStart, setDragStart] = useState<number | null>(null);
   const [dragCurrent, setDragCurrent] = useState<number | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
+  const panStartRef = useRef<{ x: number; startMs: number; endMs: number } | null>(
+    null,
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const [tooltipWidth, setTooltipWidth] = useState(0);
@@ -544,6 +597,22 @@ function MetricsTimeline({
       top: rect.top - containerTop,
       containerWidth: containerRect?.width ?? rect.width,
     });
+    if (isPanning && panStartRef.current && rect.width > 0) {
+      const delta = (event.clientX - panStartRef.current.x) / rect.width;
+      const deltaMs = delta * rangeMs;
+      const candidateStart = panStartRef.current.startMs + deltaMs;
+      const candidateEnd = panStartRef.current.endMs + deltaMs;
+      const clampedStart = Math.max(
+        baseRange.startMs,
+        Math.min(candidateStart, baseRange.endMs - rangeMs),
+      );
+      const clampedEnd = clampedStart + rangeMs;
+      onZoom({
+        startMs: Math.floor(clampedStart),
+        endMs: Math.ceil(clampedEnd),
+      });
+      return;
+    }
     if (dragStart !== null) {
       setDragCurrent(percent);
     }
@@ -559,12 +628,28 @@ function MetricsTimeline({
     const rect = event.currentTarget.getBoundingClientRect();
     const x = Math.min(Math.max(event.clientX - rect.left, 0), rect.width);
     const percent = rect.width > 0 ? x / rect.width : 0;
-    setDragStart(percent);
-    setDragCurrent(percent);
+    if (event.metaKey) {
+      setIsPanning(true);
+      panStartRef.current = {
+        x: event.clientX,
+        startMs: rangeStart,
+        endMs: rangeEnd,
+      };
+    } else {
+      setDragStart(percent);
+      setDragCurrent(percent);
+    }
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const handlePointerUp = () => {
+    if (isPanning) {
+      setIsPanning(false);
+      panStartRef.current = null;
+      setDragStart(null);
+      setDragCurrent(null);
+      return;
+    }
     if (selection && selection.width > 0.02) {
       const startMs = rangeStart + selection.left * rangeMs;
       const endMs = rangeStart + (selection.left + selection.width) * rangeMs;
@@ -921,6 +1006,105 @@ function buildTimelineData(
     completed: bucket.completed ?? firstCompleted,
     scaling: bucket.scaling ?? firstScaling,
   }));
+}
+
+function buildQueryHistoryTimeline(
+  queries: WarehouseQuery[],
+  range: { startMs: number; endMs: number },
+  clusters: number,
+): TimelineMetric[] {
+  const rangeMs = Math.max(1, range.endMs - range.startMs);
+  const bucketMs = rangeMs <= 10 * 60 * 1000 ? 15_000 : 30_000;
+  const bucketCount = Math.max(1, Math.ceil(rangeMs / bucketMs));
+  const buckets: TimelineMetric[] = Array.from({ length: bucketCount }, (_, index) => {
+    const start = range.startMs + index * bucketMs;
+    const end = Math.min(range.endMs, start + bucketMs);
+    return {
+      startMs: start,
+      endMs: end,
+      running: 0,
+      queued: 0,
+      completed: 0,
+      scaling: clusters,
+    };
+  });
+
+  queries.forEach((query) => {
+    const start = Math.max(query.start_time_ms ?? range.startMs, range.startMs);
+    const end = Math.min(query.end_time_ms ?? range.endMs, range.endMs);
+    if (end <= start) {
+      return;
+    }
+    const status = query.status?.toUpperCase() ?? "RUNNING";
+    const isQueuedStatus =
+      status === "QUEUED" || status === "COMPILING" || status === "COMPILED";
+    const queueStart = query.queued_start_time_ms;
+    const queueEnd =
+      query.queued_end_time_ms ??
+      query.start_time_ms ??
+      query.queued_start_time_ms;
+    const queueWindowValid =
+      queueStart !== null &&
+      queueEnd !== null &&
+      queueEnd > queueStart;
+
+    if (queueWindowValid) {
+      const queuedStart = Math.max(queueStart ?? range.startMs, range.startMs);
+      const queuedEnd = Math.min(queueEnd ?? range.endMs, range.endMs);
+      if (queuedEnd > queuedStart) {
+        const queuedStartIndex = Math.floor((queuedStart - range.startMs) / bucketMs);
+        const queuedEndIndex = Math.floor((queuedEnd - range.startMs) / bucketMs);
+        for (
+          let index = Math.max(0, queuedStartIndex);
+          index <= Math.min(bucketCount - 1, queuedEndIndex);
+          index += 1
+        ) {
+          buckets[index].queued += 1;
+        }
+      }
+    }
+
+    if (!queueWindowValid) {
+      const startIndex = Math.floor((start - range.startMs) / bucketMs);
+      const endIndex = Math.floor((end - range.startMs) / bucketMs);
+      for (
+        let index = Math.max(0, startIndex);
+        index <= Math.min(bucketCount - 1, endIndex);
+        index += 1
+      ) {
+        if (isQueuedStatus) {
+          buckets[index].queued += 1;
+        } else {
+          buckets[index].running += 1;
+        }
+      }
+    } else {
+      const runningStart = Math.max(queueEnd ?? start, range.startMs);
+      const runningEnd = end;
+      if (runningEnd > runningStart) {
+        const startIndex = Math.floor((runningStart - range.startMs) / bucketMs);
+        const endIndex = Math.floor((runningEnd - range.startMs) / bucketMs);
+        for (
+          let index = Math.max(0, startIndex);
+          index <= Math.min(bucketCount - 1, endIndex);
+          index += 1
+        ) {
+          buckets[index].running += 1;
+        }
+      }
+    }
+
+    const endTimeMs = query.end_time_ms;
+    if (endTimeMs && endTimeMs >= range.startMs && endTimeMs <= range.endMs) {
+      const completedIndex = Math.min(
+        bucketCount - 1,
+        Math.floor((endTimeMs - range.startMs) / bucketMs),
+      );
+      buckets[completedIndex].completed += 1;
+    }
+  });
+
+  return buckets;
 }
 
 function formatTimeRange(startMs: number, endMs: number) {
@@ -1610,9 +1794,9 @@ type PackedLane = {
   lastEnd: number;
 };
 
-const QUERY_TIMELINE_MAX_HEIGHT = 180;
-const QUERY_LANE_HEIGHT = 8;
-const QUERY_LANE_GAP = 2;
+const QUERY_TIMELINE_MAX_HEIGHT = 220;
+const QUERY_LANE_HEIGHT = 7;
+const QUERY_LANE_GAP = 1;
 const QUERY_ITEM_HEIGHT = 3;
 const DEFAULT_MAX_TIMELINE_SPANS = 2000;
 
@@ -1662,7 +1846,8 @@ const packTimelineRows = (items: TimelineItem[]) => {
 type WarehouseQueriesTimelineProps = {
   warehouseId: string;
   range: { startMs: number; endMs: number };
-  rangePreset: RangeOption["id"] | "custom";
+  basePreset: RangeOption["id"];
+  fetchRange: { startMs: number; endMs: number };
   maxTimelineSpans: number;
   selectedUser: string | null;
   selectedSource: string | null;
@@ -1673,22 +1858,16 @@ type WarehouseQueriesTimelineProps = {
 
 type WarehouseSummaryPanelProps = {
   warehouseId: string;
+  basePreset: RangeOption["id"];
+  fetchRange: { startMs: number; endMs: number };
   range: { startMs: number; endMs: number };
-  rangePreset: RangeOption["id"] | "custom";
   isZoomed: boolean;
   onUserSelect: (user: string) => void;
   onSourceSelect: (source: string) => void;
 };
 
-function getQueriesRangeKey(
-  rangePreset: RangeOption["id"] | "custom",
-  range: { startMs: number; endMs: number },
-  isZoomed: boolean,
-) {
-  if (isZoomed || rangePreset === "custom") {
-    return [range.startMs, range.endMs] as const;
-  }
-  return [rangePreset] as const;
+function getQueriesRangeKey(basePreset: RangeOption["id"]) {
+  return [basePreset] as const;
 }
 
 function buildSourceStatusBreakdown(queries: WarehouseQuery[]) {
@@ -1909,7 +2088,8 @@ function summaryStatusColor(status: "running" | "queued" | "finished" | "failed"
 function WarehouseQueriesTimeline({
   warehouseId,
   range,
-  rangePreset,
+  basePreset,
+  fetchRange,
   maxTimelineSpans,
   selectedUser,
   selectedSource,
@@ -1917,7 +2097,7 @@ function WarehouseQueriesTimeline({
   onResetZoom,
   isZoomed,
 }: WarehouseQueriesTimelineProps) {
-  const queriesRangeKey = getQueriesRangeKey(rangePreset, range, isZoomed);
+  const queriesRangeKey = getQueriesRangeKey(basePreset);
   const {
     data,
     fetchNextPage,
@@ -1936,8 +2116,8 @@ function WarehouseQueriesTimeline({
     },
     axios: {
       params: {
-        start_time_ms: range.startMs,
-        end_time_ms: range.endMs,
+        start_time_ms: fetchRange.startMs,
+        end_time_ms: fetchRange.endMs,
         max_results: 1000,
       },
     },
@@ -1953,6 +2133,12 @@ function WarehouseQueriesTimeline({
   const [dragStart, setDragStart] = useState<number | null>(null);
   const [dragCurrent, setDragCurrent] = useState<number | null>(null);
   const [hoverPercent, setHoverPercent] = useState<number | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
+  const panStartRef = useRef<{
+    x: number;
+    startMs: number;
+    endMs: number;
+  } | null>(null);
   const [colorMode, setColorMode] = useState<TimelineColorMode>("status");
   const [timelineMaxHeight, setTimelineMaxHeight] = useState(
     QUERY_TIMELINE_MAX_HEIGHT,
@@ -1992,7 +2178,7 @@ function WarehouseQueriesTimeline({
     const update = () => {
       const viewportLimit = window.innerHeight * 0.28;
       setTimelineMaxHeight(
-        Math.max(80, Math.min(QUERY_TIMELINE_MAX_HEIGHT, viewportLimit)),
+        Math.max(96, Math.min(QUERY_TIMELINE_MAX_HEIGHT, viewportLimit)),
       );
     };
     update();
@@ -2069,6 +2255,11 @@ function WarehouseQueriesTimeline({
   const filteredRows = useMemo(
     () =>
       tableRows.filter((row) => {
+        const overlapsRange =
+          row.endTimeMs >= range.startMs && row.startTimeMs <= range.endMs;
+        if (!overlapsRange) {
+          return false;
+        }
         if (userFilter !== "all" && row.user !== userFilter) {
           return false;
         }
@@ -2077,7 +2268,7 @@ function WarehouseQueriesTimeline({
         }
         return true;
       }),
-    [sourceFilter, tableRows, userFilter],
+    [range.endMs, range.startMs, sourceFilter, tableRows, userFilter],
   );
   const sortedRows = useMemo(() => {
     const rows = [...filteredRows];
@@ -2189,8 +2380,19 @@ function WarehouseQueriesTimeline({
                 rect.width,
               );
               const percent = rect.width > 0 ? x / rect.width : 0;
-              setDragStart(percent);
-              setDragCurrent(percent);
+              if (event.metaKey) {
+                setIsPanning(true);
+                panStartRef.current = {
+                  x,
+                  startMs: range.startMs,
+                  endMs: range.endMs,
+                };
+                setDragStart(null);
+                setDragCurrent(null);
+              } else {
+                setDragStart(percent);
+                setDragCurrent(percent);
+              }
               setHoverPercent(percent);
               event.currentTarget.setPointerCapture(event.pointerId);
             }}
@@ -2202,13 +2404,36 @@ function WarehouseQueriesTimeline({
               );
               const percent = rect.width > 0 ? x / rect.width : 0;
               setHoverPercent(percent);
-              if (dragStart === null) {
+              if (isPanning && panStartRef.current && rect.width > 0) {
+                const deltaMs =
+                  ((x - panStartRef.current.x) / rect.width) * rangeMs;
+                const windowSize =
+                  panStartRef.current.endMs - panStartRef.current.startMs;
+                let nextStart = panStartRef.current.startMs + deltaMs;
+                let nextEnd = panStartRef.current.endMs + deltaMs;
+                if (nextStart < fetchRange.startMs) {
+                  nextStart = fetchRange.startMs;
+                  nextEnd = nextStart + windowSize;
+                }
+                if (nextEnd > fetchRange.endMs) {
+                  nextEnd = fetchRange.endMs;
+                  nextStart = nextEnd - windowSize;
+                }
+                onZoom({
+                  startMs: Math.floor(nextStart),
+                  endMs: Math.ceil(nextEnd),
+                });
                 return;
               }
-              setDragCurrent(percent);
+              if (dragStart !== null) {
+                setDragCurrent(percent);
+              }
             }}
             onPointerUp={() => {
-              if (selection && selection.width > 0.02) {
+              if (isPanning) {
+                setIsPanning(false);
+                panStartRef.current = null;
+              } else if (selection && selection.width > 0.02) {
                 const startMs = range.startMs + selection.left * rangeMs;
                 const endMs =
                   range.startMs + (selection.left + selection.width) * rangeMs;
@@ -2222,6 +2447,9 @@ function WarehouseQueriesTimeline({
               setHoverPercent(null);
             }}
             onPointerLeave={() => {
+              if (isPanning) {
+                return;
+              }
               if (dragStart === null) {
                 setHoverPercent(null);
                 return;
@@ -2249,7 +2477,7 @@ function WarehouseQueriesTimeline({
             </div>
             {isTimelineTooDense || isTimelineOverflow ? (
               <div
-                className="flex items-center justify-center text-xs text-muted-foreground"
+                className="select-none flex items-center justify-center text-xs text-muted-foreground"
                 style={{
                   height: timelineMaxHeight,
                 }}
@@ -2276,6 +2504,9 @@ function WarehouseQueriesTimeline({
                 ))}
               </div>
             )}
+            <div className="pointer-events-none absolute bottom-2 right-3 text-[9px] uppercase tracking-[0.24em] text-muted-foreground/70">
+              {timelineItems.length.toLocaleString()} spans
+            </div>
 
           </div>
           <div className="-mx-6 mt-6 border-t border-border/60">
@@ -2334,14 +2565,14 @@ function WarehouseQueriesTimeline({
               <div className="pr-2">
                 <table className="w-full table-fixed text-xs">
                   <colgroup>
-                    <col className="w-[10%]" />
-                    <col className="w-[8%]" />
-                    <col className="w-[14%]" />
-                    <col className="w-[10%]" />
+                    <col className="w-[7%]" />
+                    <col className="w-[5%]" />
+                    <col className="w-[12%]" />
+                    <col className="w-[7%]" />
                     <col className="w-[18%]" />
-                    <col className="w-[8%]" />
                     <col className="w-[7%]" />
-                    <col className="w-[7%]" />
+                    <col className="w-[6%]" />
+                    <col className="w-[6%]" />
                     <col className="w-[6%]" />
                     <col className="w-[7%]" />
                     <col className="w-[5%]" />
@@ -2365,19 +2596,19 @@ function WarehouseQueriesTimeline({
               </div>
               <div
                 ref={tableScrollRef}
-                className="relative max-h-[45vh] overflow-y-auto pr-2"
+                className="relative max-h-[calc(45vh-50px)] overflow-y-auto pr-2"
                 onScroll={updateVisibleCount}
               >
                 <table className="w-full table-fixed text-xs">
                   <colgroup>
-                    <col className="w-[10%]" />
-                    <col className="w-[8%]" />
-                    <col className="w-[14%]" />
-                    <col className="w-[10%]" />
+                    <col className="w-[7%]" />
+                    <col className="w-[5%]" />
+                    <col className="w-[12%]" />
+                    <col className="w-[7%]" />
                     <col className="w-[18%]" />
-                    <col className="w-[8%]" />
                     <col className="w-[7%]" />
-                    <col className="w-[7%]" />
+                    <col className="w-[6%]" />
+                    <col className="w-[6%]" />
                     <col className="w-[6%]" />
                     <col className="w-[7%]" />
                     <col className="w-[5%]" />
@@ -2462,13 +2693,14 @@ function WarehouseQueriesTimeline({
 
 function WarehouseSummaryPanel({
   warehouseId,
+  basePreset,
+  fetchRange,
   range,
-  rangePreset,
   isZoomed,
   onUserSelect,
   onSourceSelect,
 }: WarehouseSummaryPanelProps) {
-  const queriesRangeKey = getQueriesRangeKey(rangePreset, range, isZoomed);
+  const queriesRangeKey = getQueriesRangeKey(basePreset);
   const { data } = useWarehouseQueriesInfiniteSuspense(warehouseId, {
     query: {
       queryKey: [
@@ -2482,8 +2714,8 @@ function WarehouseSummaryPanel({
     },
     axios: {
       params: {
-        start_time_ms: range.startMs,
-        end_time_ms: range.endMs,
+        start_time_ms: fetchRange.startMs,
+        end_time_ms: fetchRange.endMs,
         max_results: 1000,
       },
     },
@@ -2501,22 +2733,31 @@ function WarehouseSummaryPanel({
     });
     return Array.from(map.values());
   }, [queries]);
+  const queriesInRange = useMemo(
+    () =>
+      uniqueQueries.filter((query) => {
+        const start = query.start_time_ms ?? 0;
+        const end = query.end_time_ms ?? start;
+        return end >= range.startMs && start <= range.endMs;
+      }),
+    [range.endMs, range.startMs, uniqueQueries],
+  );
 
   const sourceBreakdown = useMemo(
-    () => buildSourceStatusBreakdown(uniqueQueries),
-    [uniqueQueries],
+    () => buildSourceStatusBreakdown(queriesInRange),
+    [queriesInRange],
   );
   const durationDistribution = useMemo(
-    () => buildDurationDistribution(uniqueQueries),
-    [uniqueQueries],
+    () => buildDurationDistribution(queriesInRange),
+    [queriesInRange],
   );
   const filesBytesHeatmap = useMemo(
-    () => buildFilesBytesHeatmap(uniqueQueries),
-    [uniqueQueries],
+    () => buildFilesBytesHeatmap(queriesInRange),
+    [queriesInRange],
   );
   const topUsers = useMemo(
-    () => buildTopUsersStatusBreakdown(uniqueQueries),
-    [uniqueQueries],
+    () => buildTopUsersStatusBreakdown(queriesInRange),
+    [queriesInRange],
   );
 
   return (
@@ -3008,7 +3249,7 @@ function TimelineSpan({
   const fillColor = isDimmed ? "rgba(148, 163, 184, 0.35)" : color;
   return (
     <div
-      className="absolute top-1/2 -translate-y-1/2 cursor-pointer rounded-[2px] shadow-none transition hover:shadow-[0_0_8px_currentColor]"
+      className="absolute top-1/2 -translate-y-1/2 cursor-pointer rounded-[1px] shadow-none transition hover:shadow-[0_0_8px_currentColor]"
       style={{
         left: `${item.start}%`,
         width: `${Math.max(0, item.end - item.start)}%`,

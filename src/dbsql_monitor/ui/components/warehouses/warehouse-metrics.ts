@@ -33,6 +33,8 @@ export type WarehouseQuery = {
   status: string | null;
   start_time_ms: number | null;
   end_time_ms: number | null;
+  queued_start_time_ms: number | null;
+  queued_end_time_ms: number | null;
   user_name: string | null;
   query_text: string | null;
   source: string | null;

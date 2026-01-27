@@ -204,6 +204,10 @@ export type WarehouseQueryOutStartTimeMs = number | null;
 
 export type WarehouseQueryOutEndTimeMs = number | null;
 
+export type WarehouseQueryOutQueuedStartTimeMs = number | null;
+
+export type WarehouseQueryOutQueuedEndTimeMs = number | null;
+
 export type WarehouseQueryOutUserName = string | null;
 
 export type WarehouseQueryOutQueryText = string | null;
@@ -231,6 +235,8 @@ export interface WarehouseQueryOut {
   status?: WarehouseQueryOutStatus;
   start_time_ms?: WarehouseQueryOutStartTimeMs;
   end_time_ms?: WarehouseQueryOutEndTimeMs;
+  queued_start_time_ms?: WarehouseQueryOutQueuedStartTimeMs;
+  queued_end_time_ms?: WarehouseQueryOutQueuedEndTimeMs;
   user_name?: WarehouseQueryOutUserName;
   query_text?: WarehouseQueryOutQueryText;
   source?: WarehouseQueryOutSource;

@@ -62,6 +62,8 @@ class WarehouseQueryOut(BaseModel):
     status: str | None = None
     start_time_ms: int | None = None
     end_time_ms: int | None = None
+    queued_start_time_ms: int | None = None
+    queued_end_time_ms: int | None = None
     user_name: str | None = None
     query_text: str | None = None
     source: str | None = None
