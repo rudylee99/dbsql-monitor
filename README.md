@@ -1,5 +1,9 @@
 # dbsql-monitor ✨
 
+> [!NOTE]  
+> This app is vibe-coded and for demonstration purposes.
+
+
 > A modern full-stack application built with [`apx`](https://github.com/databricks-solutions/apx) 🚀
 
 ## 🛠️ Tech Stack
