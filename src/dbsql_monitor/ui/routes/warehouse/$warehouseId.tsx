@@ -1,4 +1,5 @@
 import {
+  Fragment,
   Suspense,
   useCallback,
   useEffect,
@@ -37,12 +38,28 @@ export const Route = createFileRoute("/warehouse/$warehouseId")({
   component: () => <WarehouseDetail />,
 });
 
+const SIDEBAR_MIN_WIDTH = 280;
+const SIDEBAR_MAX_WIDTH = 640;
+const SIDEBAR_DEFAULT_WIDTH = 340;
+const SIDEBAR_STORAGE_KEY = "dbsql-monitor:sidebar-width";
+
 function WarehouseDetail() {
   const { warehouseId } = Route.useParams();
   const { settings, updateSettings, rangeOptions } = useWarehouseSettings();
   const rangeState = useWarehouseRange(settings.defaultRangeHours);
   const [selectedUser, setSelectedUser] = useState<string | null>(null);
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    if (typeof window === "undefined") {
+      return SIDEBAR_DEFAULT_WIDTH;
+    }
+    const stored = Number(window.localStorage.getItem(SIDEBAR_STORAGE_KEY));
+    if (Number.isFinite(stored) && stored >= SIDEBAR_MIN_WIDTH) {
+      return Math.min(SIDEBAR_MAX_WIDTH, stored);
+    }
+    return SIDEBAR_DEFAULT_WIDTH;
+  });
+  const [isResizing, setIsResizing] = useState(false);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -51,6 +68,38 @@ function WarehouseDetail() {
       document.body.style.overflow = previousOverflow;
     };
   }, []);
+
+  useEffect(() => {
+    if (!isResizing) {
+      return;
+    }
+    const handleMove = (event: MouseEvent) => {
+      const next = event.clientX;
+      setSidebarWidth(
+        Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, next)),
+      );
+    };
+    const stop = () => setIsResizing(false);
+    const previousUserSelect = document.body.style.userSelect;
+    const previousCursor = document.body.style.cursor;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("mousemove", handleMove);
+    window.addEventListener("mouseup", stop);
+    return () => {
+      window.removeEventListener("mousemove", handleMove);
+      window.removeEventListener("mouseup", stop);
+      document.body.style.userSelect = previousUserSelect;
+      document.body.style.cursor = previousCursor;
+    };
+  }, [isResizing]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarWidth));
+  }, [sidebarWidth]);
 
   return (
     <div className="min-h-screen bg-background text-foreground font-mono">
@@ -89,51 +138,16 @@ function WarehouseDetail() {
         containerClassName="h-10 px-6"
       />
 
-      <main className="flex min-h-[calc(100vh-2.5rem)] w-full">
-        <div className="flex min-w-0 flex-1 flex-col pb-8">
-          <section className="border-b bg-card/70">
-            <ErrorBoundary
-              fallbackRender={({ error }) => <MetricsError error={error} />}
-            >
-              <Suspense fallback={<MetricsSkeleton />}>
-                <WarehouseMetrics
-                  warehouseId={warehouseId}
-                  rangeState={rangeState}
-                />
-              </Suspense>
-            </ErrorBoundary>
-          </section>
-
-          <section className="px-6 pt-2">
-            <ErrorBoundary
-              fallbackRender={({ error }) => <QueriesError error={error} />}
-            >
-              <Suspense fallback={<QueriesSkeleton />}>
-                <WarehouseQueriesTimeline
-                  warehouseId={warehouseId}
-                  range={rangeState.displayRange}
-                  basePreset={rangeState.basePreset}
-                  fetchRange={rangeState.baseRange}
-                  maxTimelineSpans={settings.maxTimelineSpans}
-                  selectedUser={selectedUser}
-                  selectedSource={selectedSource}
-                  onZoom={(range) => {
-                    rangeState.setCustomRange(range);
-                    rangeState.setRangePreset("custom");
-                  }}
-                  onResetZoom={rangeState.resetZoom}
-                  isZoomed={rangeState.isZoomed}
-                />
-              </Suspense>
-            </ErrorBoundary>
-          </section>
-        </div>
-        <aside className="w-72 shrink-0 border-l border-border/60 bg-card/60 px-4 py-6">
+      <main className="flex h-[calc(100vh-2.5rem)] w-full overflow-hidden">
+        <aside
+          style={{ width: sidebarWidth }}
+          className="shrink-0 overflow-y-auto border-r border-border/60 bg-card/60 px-6 py-8"
+        >
           <ErrorBoundary fallback={<SummaryError />}>
             <Suspense fallback={<SummarySkeleton />}>
               <WarehouseSummaryPanel
                 warehouseId={warehouseId}
-                basePreset={rangeState.basePreset}
+                fetchKey={rangeState.fetchKey}
                 fetchRange={rangeState.baseRange}
                 range={rangeState.displayRange}
                 isZoomed={rangeState.isZoomed}
@@ -149,43 +163,281 @@ function WarehouseDetail() {
             </Suspense>
           </ErrorBoundary>
         </aside>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          onMouseDown={() => setIsResizing(true)}
+          onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
+          className={cn(
+            "group relative w-1.5 shrink-0 cursor-col-resize bg-border/60 transition-colors hover:bg-primary/50",
+            isResizing && "bg-primary/70",
+          )}
+        >
+          <span className="pointer-events-none absolute inset-y-0 left-1/2 flex -translate-x-1/2 items-center">
+            <span className="h-8 w-px bg-foreground/20 group-hover:bg-foreground/40" />
+          </span>
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col overflow-y-auto pb-10">
+          <section className="border-b bg-card/70 px-8 pt-8 pb-6">
+            <SectionHeader
+              title="Warehouse activity"
+              subtitle="Running, queued and completed queries over the selected range. Drag to zoom · double-click to reset."
+            />
+            <div className="mt-5">
+              <ErrorBoundary
+                fallbackRender={({ error }) => <MetricsError error={error} />}
+              >
+                <Suspense fallback={<MetricsSkeleton />}>
+                  <WarehouseMetrics
+                    warehouseId={warehouseId}
+                    rangeState={rangeState}
+                  />
+                </Suspense>
+              </ErrorBoundary>
+            </div>
+          </section>
+
+          <section className="px-8 pt-8">
+            <SectionHeader
+              title="Query timeline"
+              subtitle="Individual query spans and a sortable table of activity in range."
+            />
+            <div className="mt-4">
+              <ErrorBoundary
+                fallbackRender={({ error }) => <QueriesError error={error} />}
+              >
+                <Suspense fallback={<QueriesSkeleton />}>
+                  <WarehouseQueriesTimeline
+                    warehouseId={warehouseId}
+                    range={rangeState.displayRange}
+                    fetchKey={rangeState.fetchKey}
+                    fetchRange={rangeState.baseRange}
+                    maxTimelineSpans={settings.maxTimelineSpans}
+                    selectedUser={selectedUser}
+                    selectedSource={selectedSource}
+                    onZoom={(range) => {
+                      rangeState.setCustomRange(range);
+                      rangeState.setRangePreset("custom");
+                    }}
+                    onResetZoom={rangeState.resetZoom}
+                    isZoomed={rangeState.isZoomed}
+                  />
+                </Suspense>
+              </ErrorBoundary>
+            </div>
+          </section>
+        </div>
       </main>
     </div>
   );
+}
+
+function SectionHeader({
+  title,
+  subtitle,
+}: {
+  title: string;
+  subtitle?: string;
+}) {
+  return (
+    <div className="space-y-1">
+      <h2 className="text-sm font-semibold tracking-tight text-foreground">
+        {title}
+      </h2>
+      {subtitle ? (
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {subtitle}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function toDatetimeLocalValue(ms: number) {
+  const date = new Date(ms);
+  const offsetMs = date.getTimezoneOffset() * 60 * 1000;
+  return new Date(ms - offsetMs).toISOString().slice(0, 16);
+}
+
+function fromDatetimeLocalValue(value: string): number | null {
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
 }
 
 function RangePicker({ rangeState }: { rangeState: WarehouseRangeState }) {
   const {
     rangeOptions,
     rangePreset,
+    isCustomBase,
+    customBaseRange,
+    baseRange,
     setRangePreset,
     setBasePreset,
     setCustomRange,
+    setCustomBaseRange,
   } = rangeState;
+  const [open, setOpen] = useState(false);
+  const [draftStart, setDraftStart] = useState("");
+  const [draftEnd, setDraftEnd] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const selectPreset = (value: RangeOption["id"]) => {
+    setCustomBaseRange(null);
+    setCustomRange(null);
+    setRangePreset(value);
+    setBasePreset(value);
+  };
+
+  const openCustom = () => {
+    const source = customBaseRange ?? baseRange;
+    setDraftStart(toDatetimeLocalValue(source.startMs));
+    setDraftEnd(toDatetimeLocalValue(source.endMs));
+    setError(null);
+    setOpen(true);
+  };
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const handleClick = (event: globalThis.MouseEvent) => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(event.target as Node)
+      ) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handleClick);
+    return () => window.removeEventListener("mousedown", handleClick);
+  }, [open]);
+
+  const applyCustom = () => {
+    const startMs = fromDatetimeLocalValue(draftStart);
+    const endMs = fromDatetimeLocalValue(draftEnd);
+    if (startMs === null || endMs === null) {
+      setError("Enter a valid start and end.");
+      return;
+    }
+    if (endMs <= startMs) {
+      setError("End must be after start.");
+      return;
+    }
+    if (endMs - startMs > 31 * 24 * 60 * 60 * 1000) {
+      setError("Range cannot exceed 31 days.");
+      return;
+    }
+    setCustomBaseRange({ startMs, endMs });
+    setOpen(false);
+  };
+
+  const customLabel = customBaseRange
+    ? formatTimeRange(customBaseRange.startMs, customBaseRange.endMs)
+    : "Custom";
 
   return (
-    <div className="flex items-center gap-3 text-[10px] uppercase tracking-[0.24em] text-muted-foreground">
-      <select
-        className="rounded-md border border-border/60 bg-background px-2 py-1 text-[10px] text-foreground"
-        value={rangePreset}
-        onChange={(event) => {
-          const value = event.target.value as RangeOption["id"] | "custom";
-          if (value === "custom") {
-            setRangePreset("custom");
-            return;
-          }
-          setCustomRange(null);
-          setRangePreset(value);
-          setBasePreset(value);
-        }}
-      >
-        {rangeOptions.map((option) => (
-          <option key={option.id} value={option.id}>
-            {option.label}
-          </option>
-        ))}
-        <option value="custom">Custom range</option>
-      </select>
+    <div ref={containerRef} className="relative flex items-center">
+      <div className="flex items-center gap-1 rounded-lg border border-border/60 bg-background/60 p-0.5 text-xs">
+        {rangeOptions.map((option) => {
+          const isActive = !isCustomBase && rangePreset === option.id;
+          return (
+            <button
+              key={option.id}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() => selectPreset(option.id)}
+              className={cn(
+                "rounded-md px-2.5 py-1 font-medium tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                isActive
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+              )}
+            >
+              {option.shortLabel ?? option.label}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          aria-pressed={isCustomBase}
+          onClick={openCustom}
+          title={isCustomBase ? customLabel : "Pick a custom range"}
+          className={cn(
+            "max-w-[220px] truncate rounded-md px-2.5 py-1 font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+            isCustomBase
+              ? "bg-primary text-primary-foreground shadow-sm"
+              : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+          )}
+        >
+          {isCustomBase ? customLabel : "Custom"}
+        </button>
+      </div>
+      {rangePreset === "custom" && !isCustomBase ? (
+        <span className="ml-2 rounded-md bg-primary/15 px-2 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-primary">
+          Zoomed
+        </span>
+      ) : null}
+      {open ? (
+        <div className="absolute right-0 top-full z-50 mt-2 w-72 rounded-lg border border-border/60 bg-background p-4 shadow-xl">
+          <div className="space-y-3">
+            <label className="flex flex-col gap-1 text-[11px] uppercase tracking-[0.12em] text-muted-foreground">
+              Start
+              <input
+                type="datetime-local"
+                value={draftStart}
+                onChange={(event) => setDraftStart(event.target.value)}
+                className="rounded-md border border-border/60 bg-background px-2 py-1.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] uppercase tracking-[0.12em] text-muted-foreground">
+              End
+              <input
+                type="datetime-local"
+                value={draftEnd}
+                onChange={(event) => setDraftEnd(event.target.value)}
+                className="rounded-md border border-border/60 bg-background px-2 py-1.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              />
+            </label>
+            {error ? (
+              <p className="text-[11px] text-rose-400">{error}</p>
+            ) : null}
+            <div className="flex items-center justify-between gap-2 pt-1">
+              {isCustomBase ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    selectPreset(rangeState.basePreset);
+                    setOpen(false);
+                  }}
+                  className="text-[11px] text-muted-foreground transition hover:text-foreground"
+                >
+                  Clear
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="rounded-md px-2.5 py-1 text-xs text-muted-foreground transition hover:text-foreground"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={applyCustom}
+                  className="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground transition hover:bg-primary/90"
+                >
+                  Apply
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -198,19 +450,21 @@ type RangeOption = {
     | "last_7_days"
     | "last_14_days";
   label: string;
+  shortLabel?: string;
   durationMs: number;
 };
 
 const RANGE_OPTIONS: RangeOption[] = [
-  { id: "last_1_hour", label: "Last hour", durationMs: 60 * 60 * 1000 },
-  { id: "last_8_hours", label: "Last 8 hours", durationMs: 8 * 60 * 60 * 1000 },
+  { id: "last_1_hour", label: "Last hour", shortLabel: "1h", durationMs: 60 * 60 * 1000 },
+  { id: "last_8_hours", label: "Last 8 hours", shortLabel: "8h", durationMs: 8 * 60 * 60 * 1000 },
   {
     id: "last_24_hours",
     label: "Last 24 hours",
+    shortLabel: "24h",
     durationMs: 24 * 60 * 60 * 1000,
   },
-  { id: "last_7_days", label: "Last 7 days", durationMs: 7 * 24 * 60 * 60 * 1000 },
-  { id: "last_14_days", label: "Last 14 days", durationMs: 14 * 24 * 60 * 60 * 1000 },
+  { id: "last_7_days", label: "Last 7 days", shortLabel: "7d", durationMs: 7 * 24 * 60 * 60 * 1000 },
+  { id: "last_14_days", label: "Last 14 days", shortLabel: "14d", durationMs: 14 * 24 * 60 * 60 * 1000 },
 ];
 
 type WarehouseRangeState = {
@@ -222,9 +476,15 @@ type WarehouseRangeState = {
   activeRange: { startMs: number; endMs: number };
   displayRange: { startMs: number; endMs: number };
   isZoomed: boolean;
+  isCustomBase: boolean;
+  customBaseRange: { startMs: number; endMs: number } | null;
+  fetchKey: string;
   setRangePreset: (value: RangeOption["id"] | "custom") => void;
   setBasePreset: (value: RangeOption["id"]) => void;
   setCustomRange: (range: { startMs: number; endMs: number } | null) => void;
+  setCustomBaseRange: (
+    range: { startMs: number; endMs: number } | null,
+  ) => void;
   resetZoom: () => void;
 };
 
@@ -250,7 +510,12 @@ function useWarehouseRange(defaultRangeHours: number): WarehouseRangeState {
     startMs: number;
     endMs: number;
   } | null>(null);
+  const [customBaseRange, setCustomBaseRangeState] = useState<{
+    startMs: number;
+    endMs: number;
+  } | null>(null);
   const [rangeAnchorMs, setRangeAnchorMs] = useState(() => Date.now());
+  const isCustomBase = customBaseRange !== null;
   const selectedOption =
     rangeOptions.find((option) => option.id === rangePreset) ??
     rangeOptions.find((option) => option.id === basePreset) ??
@@ -258,24 +523,26 @@ function useWarehouseRange(defaultRangeHours: number): WarehouseRangeState {
   const baseOption =
     rangeOptions.find((option) => option.id === basePreset) ?? rangeOptions[0];
 
+  const isLiveAnchored = !isCustomBase && !(rangePreset === "custom" && customRange);
+
   useEffect(() => {
-    if (rangePreset === "custom" && customRange) {
+    if (!isLiveAnchored) {
       return;
     }
     const interval = window.setInterval(() => {
       setRangeAnchorMs(Date.now());
     }, 15_000);
     return () => window.clearInterval(interval);
-  }, [customRange, rangePreset]);
+  }, [isLiveAnchored]);
 
   useEffect(() => {
-    if (rangePreset === "custom" && customRange) {
+    if (!isLiveAnchored) {
       return;
     }
     setRangeAnchorMs(Date.now());
-  }, [customRange, rangePreset, selectedOption.durationMs]);
+  }, [isLiveAnchored, selectedOption.durationMs]);
 
-  const baseRange = {
+  const baseRange = customBaseRange ?? {
     startMs: rangeAnchorMs - baseOption.durationMs,
     endMs: rangeAnchorMs,
   };
@@ -284,6 +551,16 @@ function useWarehouseRange(defaultRangeHours: number): WarehouseRangeState {
   const displayRange =
     rangePreset === "custom" && customRange ? customRange : activeRange;
   const isZoomed = rangePreset === "custom";
+  const fetchKey = customBaseRange
+    ? `custom:${customBaseRange.startMs}-${customBaseRange.endMs}`
+    : basePreset;
+  const setCustomBaseRange = (
+    range: { startMs: number; endMs: number } | null,
+  ) => {
+    setCustomRange(null);
+    setCustomBaseRangeState(range);
+    setRangePreset(basePreset);
+  };
   const resetZoom = () => {
     setCustomRange(null);
     setRangePreset(basePreset);
@@ -298,9 +575,13 @@ function useWarehouseRange(defaultRangeHours: number): WarehouseRangeState {
     activeRange,
     displayRange,
     isZoomed,
+    isCustomBase,
+    customBaseRange,
+    fetchKey,
     setRangePreset,
     setBasePreset,
     setCustomRange,
+    setCustomBaseRange,
     resetZoom,
   };
 }
@@ -380,17 +661,13 @@ function WarehouseMetrics({
     activeRange,
     displayRange,
     baseRange,
-    basePreset,
+    fetchKey,
     setRangePreset,
     setCustomRange,
     resetZoom,
   } = rangeState;
   const metricsSelector = selector<WarehouseEndpointMetric[]>();
-  const rangeKey = [basePreset];
-  const displayRangeMs = Math.max(1, displayRange.endMs - displayRange.startMs);
-  const bucketMs = getBucketMs(displayRangeMs);
-  const minFetchMs = Math.max(displayRangeMs, bucketMs);
-  const paddingMs = Math.max(0, Math.ceil((minFetchMs - displayRangeMs) / 2));
+  const rangeKey = [fetchKey];
   const metricsRange = rangeState.isZoomed
     ? {
         startMs: Math.max(0, baseRange.startMs),
@@ -435,7 +712,7 @@ function WarehouseMetrics({
       "/api/warehouses",
       warehouseId,
       "queries",
-      basePreset,
+      fetchKey,
     ]);
     const queries =
       cached?.pages?.flatMap((page) => page.data?.queries ?? []) ?? [];
@@ -448,7 +725,7 @@ function WarehouseMetrics({
       currentClusters,
     );
   }, [
-    basePreset,
+    fetchKey,
     currentClusters,
     displayRange.endMs,
     displayRange.startMs,
@@ -601,7 +878,6 @@ function MetricsTimeline({
       const delta = (event.clientX - panStartRef.current.x) / rect.width;
       const deltaMs = delta * rangeMs;
       const candidateStart = panStartRef.current.startMs + deltaMs;
-      const candidateEnd = panStartRef.current.endMs + deltaMs;
       const clampedStart = Math.max(
         baseRange.startMs,
         Math.min(candidateStart, baseRange.endMs - rangeMs),
@@ -690,26 +966,28 @@ function MetricsTimeline({
   return (
     <div
       ref={containerRef}
-      className="relative overflow-visible"
+      className="relative overflow-visible rounded-xl border border-border/60 bg-background/40"
       onDoubleClick={onResetZoom}
     >
-      <div className="border-t border-border/60">
+      <div className="divide-y divide-border/40">
         <MetricChartRow
           leftContent={
-            <div className="space-y-0.5">
+            <div className="space-y-3">
               <MetricValueRow
                 label="Running"
                 value={current.running}
                 className="text-emerald-400"
+                dotClassName="bg-emerald-500"
               />
               <MetricValueRow
                 label="Queued"
                 value={current.queued}
                 className="text-amber-400"
+                dotClassName="bg-amber-500"
               />
             </div>
           }
-        rowHeightClassName="h-13"
+          rowHeightClassName="h-32"
           hoverPercent={hover?.percent ?? null}
           selection={selection}
           onPointerMove={handlePointerMove}
@@ -730,9 +1008,10 @@ function MetricsTimeline({
               label="Completed"
               value={current.completed}
               className="text-sky-400"
+              dotClassName="bg-sky-500"
             />
           }
-          rowHeightClassName="h-8"
+          rowHeightClassName="h-32"
           hoverPercent={hover?.percent ?? null}
           selection={selection}
           onPointerMove={handlePointerMove}
@@ -750,10 +1029,11 @@ function MetricsTimeline({
             <MetricValueRow
               label="Clusters"
               value={current.clusters}
-              className="text-amber-400"
+              className="text-amber-300"
+              dotClassName="bg-amber-300"
             />
           }
-          rowHeightClassName="h-8"
+          rowHeightClassName="h-32"
           hoverPercent={hover?.percent ?? null}
           selection={selection}
           onPointerMove={handlePointerMove}
@@ -768,6 +1048,7 @@ function MetricsTimeline({
           />
         </MetricChartRow>
       </div>
+      <MetricsTimeAxis startMs={rangeStart} endMs={rangeEnd} />
       {hover && tooltip ? (
         <div
           className="pointer-events-none absolute z-40"
@@ -812,14 +1093,14 @@ function MetricChartRow({
   return (
     <div
       className={cn(
-        "relative grid min-h-0 grid-cols-[160px_1fr] items-stretch gap-0 pl-6 pr-0",
+        "relative grid min-h-0 grid-cols-[200px_1fr] items-stretch gap-0 pr-0",
         rowHeightClassName,
       )}
     >
-      <div className="flex h-full flex-col justify-center border-r border-border/60 pr-3">
+      <div className="flex h-full flex-col justify-center border-r border-border/60 pr-5">
         {leftContent}
       </div>
-      <div className="h-full min-h-0 pl-0">
+      <div className="h-full min-h-0 pl-5">
         <div
           className="relative h-full cursor-crosshair"
           onPointerMove={onPointerMove}
@@ -845,10 +1126,9 @@ function MetricChartRow({
               />
             ) : null}
           </div>
-          <div className="h-full box-border pt-[2px]">{children}</div>
+          <div className="h-full box-border py-2 pr-4">{children}</div>
         </div>
       </div>
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-border/60" />
     </div>
   );
 }
@@ -857,19 +1137,27 @@ function MetricValueRow({
   label,
   value,
   className,
+  dotClassName,
 }: {
   label: string;
   value: number;
   className?: string;
+  dotClassName?: string;
 }) {
   return (
-    <div className="grid grid-cols-[72px_1fr] items-baseline gap-2">
-      <span className="text-[10px] uppercase tracking-[0.22em] text-muted-foreground">
+    <div className="flex items-center justify-between gap-3">
+      <span className="flex items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-muted-foreground">
+        {dotClassName ? (
+          <span
+            className={cn("h-2 w-2 shrink-0 rounded-full", dotClassName)}
+            aria-hidden="true"
+          />
+        ) : null}
         {label}
       </span>
       <span
         className={cn(
-          "text-base font-semibold tabular-nums text-right",
+          "text-lg font-semibold tabular-nums text-right leading-none",
           className,
         )}
       >
@@ -888,7 +1176,7 @@ function MetricsTooltip({
 }) {
   return (
     <div className="min-w-[220px] rounded-md border border-border/60 bg-background/95 px-3 py-2 text-[10px] text-foreground shadow-lg">
-      <div className="whitespace-nowrap text-[9px] uppercase tracking-[0.24em] text-muted-foreground">
+      <div className="whitespace-nowrap text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
         {timeLabel}
       </div>
       <div className="mt-2 grid gap-1">
@@ -912,7 +1200,7 @@ function TooltipRow({
 }) {
   return (
     <div className="grid grid-cols-[80px_1fr] items-baseline gap-2">
-      <span className="text-[9px] uppercase tracking-[0.2em] text-muted-foreground">
+      <span className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
         {label}
       </span>
       <span className={cn("text-[11px] font-semibold tabular-nums", className)}>
@@ -1277,24 +1565,31 @@ function StepAreaChart({
 }
 
 function MetricsSkeleton() {
+  const heights = ["h-40", "h-20", "h-20"];
   return (
-    <div className="divide-y border-t border-border/60">
-      <div className="flex items-center justify-between px-6 py-2">
-        <Skeleton className="h-6 w-40" />
-        <Skeleton className="h-6 w-32" />
-      </div>
-      {Array.from({ length: 3 }).map((_, index) => (
+    <div className="divide-y divide-border/40 rounded-xl border border-border/60 bg-background/40">
+      {heights.map((height, index) => (
         <div
           key={`metric-skeleton-${index}`}
-          className="grid h-9 grid-cols-[160px_1fr] items-stretch gap-0 pl-6 pr-0"
+          className={cn(
+            "grid grid-cols-[200px_1fr] items-stretch gap-0",
+            height,
+          )}
         >
-          <div className="flex h-full flex-col justify-center border-r border-border/60 pr-3">
-            <Skeleton className="h-4 w-24" />
-            <Skeleton className="mt-2 h-4 w-24" />
+          <div className="flex h-full flex-col justify-center gap-2 border-r border-border/60 pr-5">
+            <div className="flex items-center justify-between">
+              <Skeleton className="h-3 w-20" />
+              <Skeleton className="h-6 w-10" />
+            </div>
+            {index === 0 ? (
+              <div className="flex items-center justify-between">
+                <Skeleton className="h-3 w-20" />
+                <Skeleton className="h-6 w-10" />
+              </div>
+            ) : null}
           </div>
-          <div className="pl-4">
-            <Skeleton className="h-3 w-28" />
-            <Skeleton className="mt-2 h-6 w-full" />
+          <div className="flex h-full items-center pl-5 pr-4">
+            <Skeleton className="h-full max-h-[70%] w-full" />
           </div>
         </div>
       ))}
@@ -1346,11 +1641,18 @@ function SummaryError() {
 
 function SummarySkeleton() {
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
+      <div className="space-y-2">
+        <Skeleton className="h-4 w-24" />
+        <Skeleton className="h-3 w-48" />
+      </div>
       {Array.from({ length: 4 }).map((_, index) => (
-        <div key={`summary-skeleton-${index}`} className="space-y-2">
+        <div
+          key={`summary-skeleton-${index}`}
+          className="space-y-3 rounded-xl border border-border/50 bg-background/40 p-4"
+        >
           <Skeleton className="h-3 w-40" />
-          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-16 w-full" />
         </div>
       ))}
     </div>
@@ -1366,54 +1668,18 @@ function SummarySection({
 }) {
   const [isOpen, setIsOpen] = useState(true);
   return (
-    <div className="space-y-2">
+    <div className="rounded-xl border border-border/50 bg-background/40 p-4">
       <button
         type="button"
-        className="flex w-full items-center justify-between text-[10px] uppercase tracking-[0.24em] text-muted-foreground"
+        className="flex w-full items-center justify-between text-xs font-semibold tracking-tight text-foreground transition hover:text-foreground/80"
         onClick={() => setIsOpen((current) => !current)}
       >
         <span>{title}</span>
-        <span className="text-[9px]">{isOpen ? "–" : "+"}</span>
+        <span className="text-sm text-muted-foreground">
+          {isOpen ? "–" : "+"}
+        </span>
       </button>
-      {isOpen ? children : null}
-    </div>
-  );
-}
-
-function SummaryBars({
-  items,
-  formatValue,
-  getColor,
-}: {
-  items: { label: string; value: number }[];
-  formatValue?: (value: number) => string;
-  getColor?: (item: { label: string; value: number }) => string;
-}) {
-  const maxValue = Math.max(...items.map((item) => item.value), 1);
-  return (
-    <div className="space-y-2">
-      {items.map((item) => (
-        <div key={item.label} className="space-y-1">
-          <div className="flex items-center justify-between text-[11px] text-foreground/80">
-            <span className="truncate">{item.label}</span>
-            <span className="tabular-nums">
-              {formatValue ? formatValue(item.value) : item.value}
-            </span>
-          </div>
-          <div className="h-1.5 rounded-full bg-muted-foreground/15">
-            <div
-              className="h-1.5 rounded-full"
-              style={{
-                width: `${(item.value / maxValue) * 100}%`,
-                backgroundColor: getColor ? getColor(item) : "rgba(226,232,240,0.7)",
-              }}
-            />
-          </div>
-        </div>
-      ))}
-      {items.length === 0 ? (
-        <div className="text-xs text-muted-foreground">No data</div>
-      ) : null}
+      {isOpen ? <div className="mt-3">{children}</div> : null}
     </div>
   );
 }
@@ -1459,7 +1725,7 @@ function SummaryHistogram({
                   className="relative w-full rounded-[1px] bg-foreground/70"
                   style={{ height: `${(item.value / maxValue) * 100}%` }}
                 >
-                  <span className="absolute left-1/2 top-0 -translate-x-1/2 -translate-y-full pb-0.5 text-[8px] leading-none text-foreground/80">
+                  <span className="absolute left-1/2 top-0 -translate-x-1/2 -translate-y-full pb-0.5 text-[10px] leading-none text-foreground/80">
                     {percent}%
                   </span>
                 </div>
@@ -1468,7 +1734,7 @@ function SummaryHistogram({
           })
         )}
       </div>
-      <div className="grid grid-cols-6 gap-1 text-[9px] text-muted-foreground">
+      <div className="grid grid-cols-6 gap-1 text-[10px] text-muted-foreground">
         {items.map((item) => (
           <span key={`${item.label}-label`} className="truncate text-center">
             {item.label}
@@ -1496,7 +1762,7 @@ function SummaryHeatmap({
   return (
     <div className="space-y-2">
       <div className="grid grid-cols-[52px_1fr] gap-2">
-        <div className="space-y-1 text-[9px] text-muted-foreground">
+        <div className="space-y-1 text-[10px] text-muted-foreground">
           {data.rows.map((label) => (
             <div key={`row-${label}`} className="flex h-3 items-center">
               {label}
@@ -1524,7 +1790,7 @@ function SummaryHeatmap({
                   return (
                     <div
                       key={`cell-${rowIndex}-${colIndex}`}
-                      className="flex h-3 items-center justify-center rounded-[2px] text-[8px]"
+                      className="flex h-3 items-center justify-center rounded-[2px] text-[10px]"
                       style={{
                         backgroundColor: color,
                         color:
@@ -1555,7 +1821,7 @@ function SummaryHeatmap({
             ))
           )}
           <div
-            className="grid gap-1 text-[9px] text-muted-foreground"
+            className="grid gap-1 text-[10px] text-muted-foreground"
             style={{
               gridTemplateColumns: `repeat(${data.cols.length}, minmax(0, 1fr))`,
             }}
@@ -1626,7 +1892,7 @@ function SummaryTooltip({ state }: { state: SummaryTooltipState | null }) {
         ref={tooltipRef}
         className="min-w-[220px] rounded-md border border-border/60 bg-background/95 px-3 py-2 text-[10px] text-foreground shadow-lg"
       >
-        <div className="whitespace-nowrap text-[9px] uppercase tracking-[0.24em] text-muted-foreground">
+        <div className="whitespace-nowrap text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
           {state.title}
         </div>
         <div className="mt-2 grid gap-1">
@@ -1635,7 +1901,7 @@ function SummaryTooltip({ state }: { state: SummaryTooltipState | null }) {
               key={`${state.title}-${row.label}`}
               className="grid grid-cols-[88px_1fr] items-baseline gap-2"
             >
-              <span className="whitespace-nowrap text-[9px] uppercase tracking-[0.2em] text-muted-foreground">
+              <span className="whitespace-nowrap text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
                 {row.label}
               </span>
               <span
@@ -1660,11 +1926,13 @@ function SummaryStackedBars({
   items: {
     label: string;
     total: number;
+    percent?: number;
     segments: { key: string; value: number; color: string }[];
   }[];
   formatTotal?: (item: {
     label: string;
     total: number;
+    percent?: number;
     segments: { key: string; value: number; color: string }[];
   }) => string;
   onItemClick?: (label: string) => void;
@@ -1794,9 +2062,8 @@ type PackedLane = {
   lastEnd: number;
 };
 
-const QUERY_TIMELINE_MAX_HEIGHT = 220;
-const QUERY_LANE_HEIGHT = 7;
-const QUERY_LANE_GAP = 1;
+const QUERY_TIMELINE_MAX_HEIGHT = 300;
+const QUERY_LANE_HEIGHT = 9;
 const QUERY_ITEM_HEIGHT = 3;
 const DEFAULT_MAX_TIMELINE_SPANS = 2000;
 
@@ -1846,7 +2113,7 @@ const packTimelineRows = (items: TimelineItem[]) => {
 type WarehouseQueriesTimelineProps = {
   warehouseId: string;
   range: { startMs: number; endMs: number };
-  basePreset: RangeOption["id"];
+  fetchKey: string;
   fetchRange: { startMs: number; endMs: number };
   maxTimelineSpans: number;
   selectedUser: string | null;
@@ -1858,7 +2125,7 @@ type WarehouseQueriesTimelineProps = {
 
 type WarehouseSummaryPanelProps = {
   warehouseId: string;
-  basePreset: RangeOption["id"];
+  fetchKey: string;
   fetchRange: { startMs: number; endMs: number };
   range: { startMs: number; endMs: number };
   isZoomed: boolean;
@@ -1866,8 +2133,8 @@ type WarehouseSummaryPanelProps = {
   onSourceSelect: (source: string) => void;
 };
 
-function getQueriesRangeKey(basePreset: RangeOption["id"]) {
-  return [basePreset] as const;
+function getQueriesRangeKey(fetchKey: string) {
+  return [fetchKey] as const;
 }
 
 function buildSourceStatusBreakdown(queries: WarehouseQuery[]) {
@@ -2088,7 +2355,7 @@ function summaryStatusColor(status: "running" | "queued" | "finished" | "failed"
 function WarehouseQueriesTimeline({
   warehouseId,
   range,
-  basePreset,
+  fetchKey,
   fetchRange,
   maxTimelineSpans,
   selectedUser,
@@ -2097,7 +2364,7 @@ function WarehouseQueriesTimeline({
   onResetZoom,
   isZoomed,
 }: WarehouseQueriesTimelineProps) {
-  const queriesRangeKey = getQueriesRangeKey(basePreset);
+  const queriesRangeKey = getQueriesRangeKey(fetchKey);
   const {
     data,
     fetchNextPage,
@@ -2155,9 +2422,16 @@ function WarehouseQueriesTimeline({
     () => buildQueryTimelineItems(queries, range),
     [queries, range.endMs, range.startMs],
   );
+  const maxSpans = Math.max(100, maxTimelineSpans || DEFAULT_MAX_TIMELINE_SPANS);
+  const isTimelineTruncated = timelineItems.length > maxSpans;
+  const renderedTimelineItems = useMemo(
+    () =>
+      isTimelineTruncated ? timelineItems.slice(-maxSpans) : timelineItems,
+    [isTimelineTruncated, maxSpans, timelineItems],
+  );
   const packedTimeline = useMemo(
-    () => packTimelineRows(timelineItems),
-    [timelineItems],
+    () => packTimelineRows(renderedTimelineItems),
+    [renderedTimelineItems],
   );
   const timelineScale = useMemo(() => {
     const maxFiles = Math.max(
@@ -2176,30 +2450,21 @@ function WarehouseQueriesTimeline({
   }, [timelineItems]);
   useEffect(() => {
     const update = () => {
-      const viewportLimit = window.innerHeight * 0.28;
+      const viewportLimit = window.innerHeight * 0.34;
       setTimelineMaxHeight(
-        Math.max(96, Math.min(QUERY_TIMELINE_MAX_HEIGHT, viewportLimit)),
+        Math.max(140, Math.min(QUERY_TIMELINE_MAX_HEIGHT, viewportLimit)),
       );
     };
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
   }, []);
-  const maxVisibleLanes = Math.max(
-    1,
-    Math.floor(
-      (timelineMaxHeight + QUERY_LANE_GAP) /
-        (QUERY_LANE_HEIGHT + QUERY_LANE_GAP),
-    ),
-  );
-  const maxSpans = Math.max(100, maxTimelineSpans || DEFAULT_MAX_TIMELINE_SPANS);
-  const isTimelineTooDense = timelineItems.length > maxSpans;
-  const isTimelineOverflow = packedTimeline.length > maxVisibleLanes;
   const tableRows = useMemo(
     () => buildQueryTableRows(queries),
     [queries],
   );
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const [visibleRange, setVisibleRange] = useState({ start: 0, end: 0 });
   const [pendingScrollId, setPendingScrollId] = useState<string | null>(null);
@@ -2475,48 +2740,39 @@ function WarehouseQueriesTimeline({
                 />
               ) : null}
             </div>
-            {isTimelineTooDense || isTimelineOverflow ? (
-              <div
-                className="select-none flex items-center justify-center text-xs text-muted-foreground"
-                style={{
-                  height: timelineMaxHeight,
-                }}
-              >
-                Zoom in more to see query spans
-              </div>
-            ) : (
-              <div
-                className="space-y-[3px] overflow-hidden"
-                style={{ height: timelineMaxHeight }}
-              >
-                {packedTimeline.map((row, index) => (
-                  <TimelineLane
-                    key={`lane-${index}`}
-                    items={row.items}
-                    onHighlight={handleHighlight}
-                    colorMode={colorMode}
-                    scale={timelineScale}
-                    activeUserFilter={userFilter !== "all" ? userFilter : null}
-                    activeSourceFilter={
-                      sourceFilter !== "all" ? sourceFilter : null
-                    }
-                  />
-                ))}
-              </div>
-            )}
-            <div className="pointer-events-none absolute bottom-2 right-3 text-[9px] uppercase tracking-[0.24em] text-muted-foreground/70">
-              {timelineItems.length.toLocaleString()} spans
+            <div
+              className="space-y-[3px] overflow-y-auto rounded-xl border border-border/60 bg-background/40 p-3"
+              style={{ height: timelineMaxHeight }}
+            >
+              {packedTimeline.map((row, index) => (
+                <TimelineLane
+                  key={`lane-${index}`}
+                  items={row.items}
+                  onHighlight={handleHighlight}
+                  colorMode={colorMode}
+                  scale={timelineScale}
+                  activeUserFilter={userFilter !== "all" ? userFilter : null}
+                  activeSourceFilter={
+                    sourceFilter !== "all" ? sourceFilter : null
+                  }
+                />
+              ))}
+            </div>
+            <div className="pointer-events-none absolute bottom-2 right-3 text-[10px] uppercase tracking-[0.12em] text-muted-foreground/70">
+              {isTimelineTruncated
+                ? `Showing latest ${maxSpans.toLocaleString()} of ${timelineItems.length.toLocaleString()} spans`
+                : `${timelineItems.length.toLocaleString()} spans`}
             </div>
 
           </div>
-          <div className="-mx-6 mt-6 border-t border-border/60">
-              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-3 text-[10px] uppercase tracking-[0.28em] text-muted-foreground">
-                <span>Queries in range</span>
-                <div className="flex flex-wrap items-center gap-2 text-[10px] uppercase tracking-[0.2em]">
+          <div className="-mx-8 mt-6 border-t border-border/60">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-8 py-4 text-xs text-muted-foreground">
+                <span className="font-semibold text-foreground">Queries in range</span>
+                <div className="flex flex-wrap items-center gap-3 text-xs">
                   <label className="flex items-center gap-2">
                     <span className="text-muted-foreground/70">Color</span>
                     <select
-                      className="rounded-md border border-border/60 bg-background px-2 py-1 text-[10px] text-foreground"
+                      className="rounded-md border border-border/60 bg-background px-2.5 py-1.5 text-xs text-foreground transition hover:border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                       value={colorMode}
                       onChange={(event) =>
                         setColorMode(event.target.value as TimelineColorMode)
@@ -2532,7 +2788,7 @@ function WarehouseQueriesTimeline({
                   <label className="flex items-center gap-2">
                     <span className="text-muted-foreground/70">User</span>
                     <select
-                    className="rounded-md border border-border/60 bg-background px-2 py-1 text-[10px] text-foreground"
+                    className="rounded-md border border-border/60 bg-background px-2.5 py-1.5 text-xs text-foreground transition hover:border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                     value={userFilter}
                     onChange={(event) => setUserFilter(event.target.value)}
                   >
@@ -2547,7 +2803,7 @@ function WarehouseQueriesTimeline({
                 <label className="flex items-center gap-2">
                   <span className="text-muted-foreground/70">Source</span>
                   <select
-                    className="rounded-md border border-border/60 bg-background px-2 py-1 text-[10px] text-foreground"
+                    className="rounded-md border border-border/60 bg-background px-2.5 py-1.5 text-xs text-foreground transition hover:border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                     value={sourceFilter}
                     onChange={(event) => setSourceFilter(event.target.value)}
                   >
@@ -2561,15 +2817,16 @@ function WarehouseQueriesTimeline({
                 </label>
               </div>
             </div>
-            <div className="overflow-x-hidden px-6 pb-6">
+            <div className="overflow-x-hidden px-8 pb-6">
               <div className="pr-2">
                 <table className="w-full table-fixed text-xs">
                   <colgroup>
+                    <col className="w-[3%]" />
                     <col className="w-[7%]" />
                     <col className="w-[5%]" />
                     <col className="w-[12%]" />
                     <col className="w-[7%]" />
-                    <col className="w-[18%]" />
+                    <col className="w-[16%]" />
                     <col className="w-[7%]" />
                     <col className="w-[6%]" />
                     <col className="w-[6%]" />
@@ -2577,8 +2834,9 @@ function WarehouseQueriesTimeline({
                     <col className="w-[7%]" />
                     <col className="w-[5%]" />
                   </colgroup>
-                  <thead className="border-y border-border/60 bg-background text-[9px] uppercase tracking-[0.24em] text-muted-foreground shadow-[0_1px_0_rgba(148,163,184,0.2)]">
+                  <thead className="border-y border-border/60 bg-background text-[10px] uppercase tracking-[0.12em] text-muted-foreground shadow-[0_1px_0_rgba(148,163,184,0.2)]">
                     <tr>
+                      <th className="px-2 py-1.5 text-left font-medium" aria-label="Expand" />
                       <th className="px-2 py-1.5 text-left font-medium">Start</th>
                       <th className="px-2 py-1.5 text-left font-medium">Status</th>
                       <th className="px-2 py-1.5 text-left font-medium">Source</th>
@@ -2601,11 +2859,12 @@ function WarehouseQueriesTimeline({
               >
                 <table className="w-full table-fixed text-xs">
                   <colgroup>
+                    <col className="w-[3%]" />
                     <col className="w-[7%]" />
                     <col className="w-[5%]" />
                     <col className="w-[12%]" />
                     <col className="w-[7%]" />
-                    <col className="w-[18%]" />
+                    <col className="w-[16%]" />
                     <col className="w-[7%]" />
                     <col className="w-[6%]" />
                     <col className="w-[6%]" />
@@ -2616,6 +2875,8 @@ function WarehouseQueriesTimeline({
                   <tbody className="divide-y divide-border/40">
                     {sortedRows.map((row) => {
                       const isActive = highlightedId === row.id;
+                      const isExpanded = expandedId === row.id;
+                      const hasText = Boolean(row.queryText?.trim());
                       const queryLink = buildQueryLink(
                         workspaceContext.workspace_host,
                         workspaceContext.org_id,
@@ -2623,55 +2884,96 @@ function WarehouseQueriesTimeline({
                         row.id,
                       );
                       return (
-                        <tr
-                          key={row.id}
-                          data-query-id={row.id}
-                          className={cn(
-                            "cursor-pointer transition hover:bg-card/60",
-                            isActive &&
-                              "bg-foreground/25 shadow-[inset_0_0_0_1px_rgba(226,232,240,0.7)]",
-                          )}
-                          style={{ scrollMarginTop: "140px" }}
-                          onClick={() => window.open(queryLink, "_blank", "noopener")}
-                          role="link"
-                          tabIndex={0}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter") {
-                              window.open(queryLink, "_blank", "noopener");
+                        <Fragment key={row.id}>
+                          <tr
+                            data-query-id={row.id}
+                            className={cn(
+                              "cursor-pointer transition hover:bg-card/60",
+                              isActive &&
+                                "bg-foreground/25 shadow-[inset_0_0_0_1px_rgba(226,232,240,0.7)]",
+                              isExpanded && "bg-card/50",
+                            )}
+                            style={{ scrollMarginTop: "140px" }}
+                            onClick={() =>
+                              window.open(queryLink, "_blank", "noopener")
                             }
-                          }}
-                        >
-                          <td className="px-2 py-1.5 whitespace-nowrap">{row.startTime}</td>
-                          <td className={cn("px-2 py-1.5", row.statusClassName)}>
-                            {row.status}
-                          </td>
-                          <td
-                            className="px-2 py-1.5"
-                            title={row.sourceName ?? undefined}
+                            role="link"
+                            tabIndex={0}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                window.open(queryLink, "_blank", "noopener");
+                              }
+                            }}
                           >
-                            {row.source}
-                          </td>
-                          <td className="px-2 py-1.5">{row.statementType}</td>
-                          <td className="px-2 py-1.5">{row.user}</td>
-                          <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{row.duration}</td>
-                          <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{row.fetchTime}</td>
-                          <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{row.cacheHit}</td>
-                          <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{row.filesRead}</td>
-                          <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{row.bytesScanned}</td>
-                          <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{row.spillBytes}</td>
-                        </tr>
+                            <td className="px-2 py-1.5">
+                              {hasText ? (
+                                <button
+                                  type="button"
+                                  aria-label={
+                                    isExpanded ? "Hide query text" : "Show query text"
+                                  }
+                                  aria-expanded={isExpanded}
+                                  className="flex h-4 w-4 items-center justify-center rounded text-muted-foreground transition hover:text-foreground"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setExpandedId((current) =>
+                                      current === row.id ? null : row.id,
+                                    );
+                                  }}
+                                >
+                                  <span
+                                    className={cn(
+                                      "inline-block transition-transform",
+                                      isExpanded && "rotate-90",
+                                    )}
+                                  >
+                                    ▸
+                                  </span>
+                                </button>
+                              ) : null}
+                            </td>
+                            <td className="px-2 py-1.5 whitespace-nowrap">{row.startTime}</td>
+                            <td className={cn("px-2 py-1.5", row.statusClassName)}>
+                              {row.status}
+                            </td>
+                            <td
+                              className="px-2 py-1.5"
+                              title={row.sourceName ?? undefined}
+                            >
+                              {row.source}
+                            </td>
+                            <td className="px-2 py-1.5">{row.statementType}</td>
+                            <td className="px-2 py-1.5">{row.user}</td>
+                            <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{row.duration}</td>
+                            <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{row.fetchTime}</td>
+                            <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{row.cacheHit}</td>
+                            <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{row.filesRead}</td>
+                            <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{row.bytesScanned}</td>
+                            <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{row.spillBytes}</td>
+                          </tr>
+                          {isExpanded && hasText ? (
+                            <tr className="bg-background/60">
+                              <td />
+                              <td colSpan={11} className="px-2 pb-3 pt-1">
+                                <pre className="max-h-64 overflow-auto rounded-md border border-border/60 bg-background/80 p-3 text-[11px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words">
+                                  {row.queryText}
+                                </pre>
+                              </td>
+                            </tr>
+                          ) : null}
+                        </Fragment>
                       );
                     })}
                   </tbody>
                 </table>
               </div>
-              <div className="flex items-center justify-between pt-2 text-[10px] uppercase tracking-[0.24em] text-muted-foreground/70">
+              <div className="flex items-center justify-between pt-2 text-[10px] uppercase tracking-[0.12em] text-muted-foreground/70">
                 <span>
                   Showing {visibleRange.start}-{visibleRange.end} of {totalQueriesInRange}
                 </span>
                 <button
                   type="button"
-                  className="rounded-md border border-border/60 px-2 py-1 text-[9px] uppercase tracking-[0.2em] text-muted-foreground transition hover:text-foreground"
+                  className="rounded-md border border-border/60 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-muted-foreground transition hover:text-foreground"
                   onClick={() => {
                     const container = tableScrollRef.current;
                     if (!container) {
@@ -2693,14 +2995,14 @@ function WarehouseQueriesTimeline({
 
 function WarehouseSummaryPanel({
   warehouseId,
-  basePreset,
+  fetchKey,
   fetchRange,
   range,
   isZoomed,
   onUserSelect,
   onSourceSelect,
 }: WarehouseSummaryPanelProps) {
-  const queriesRangeKey = getQueriesRangeKey(basePreset);
+  const queriesRangeKey = getQueriesRangeKey(fetchKey);
   const { data } = useWarehouseQueriesInfiniteSuspense(warehouseId, {
     query: {
       queryKey: [
@@ -2761,7 +3063,15 @@ function WarehouseSummaryPanel({
   );
 
   return (
-    <div className="sticky top-10 space-y-6 text-xs text-muted-foreground">
+    <div className="space-y-5 text-xs text-muted-foreground">
+      <div className="space-y-1">
+        <h2 className="text-sm font-semibold tracking-tight text-foreground">
+          Summary
+        </h2>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Click a source or user to filter the timeline.
+        </p>
+      </div>
       <SummarySection title="Query breakdown % by source">
         <SummaryStackedBars
           items={sourceBreakdown}
@@ -2784,6 +3094,54 @@ function WarehouseSummaryPanel({
   );
 }
 
+function MetricsTimeAxis({
+  startMs,
+  endMs,
+}: {
+  startMs: number;
+  endMs: number;
+}) {
+  const rangeMs = Math.max(1, endMs - startMs);
+  const showSeconds = rangeMs <= 30 * 60 * 1000;
+  const tickCount =
+    rangeMs <= 10 * 60 * 1000 ? 8 : rangeMs <= 60 * 60 * 1000 ? 7 : 6;
+  const ticks = useMemo(
+    () =>
+      buildTimelineTicks({ startMs, endMs }, tickCount, { showSeconds }),
+    [endMs, startMs, showSeconds, tickCount],
+  );
+
+  return (
+    <div className="grid grid-cols-[200px_1fr] items-start border-t border-border/60">
+      <div className="border-r border-border/60" />
+      <div className="relative h-6 pl-5 pr-4">
+        <div className="relative h-full">
+          {ticks.map((tick, index) => (
+            <div
+              key={`metric-tick-${index}`}
+              className="absolute top-0 flex flex-col items-center"
+              style={{
+                left: `${tick.percent * 100}%`,
+                transform:
+                  index === 0
+                    ? "translateX(0)"
+                    : index === ticks.length - 1
+                      ? "translateX(-100%)"
+                      : "translateX(-50%)",
+              }}
+            >
+              <div className="h-1.5 w-px bg-border/60" />
+              <span className="mt-0.5 whitespace-nowrap text-[10px] text-muted-foreground">
+                {tick.label}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function TimelineAxis({ range }: { range: { startMs: number; endMs: number } }) {
   const rangeMs = Math.max(1, range.endMs - range.startMs);
   const showSeconds = rangeMs <= 30 * 60 * 1000;
@@ -2796,7 +3154,7 @@ function TimelineAxis({ range }: { range: { startMs: number; endMs: number } }) 
 
   return (
     <div className="text-[10px] text-muted-foreground">
-      <div className="mb-0.5 text-[9px] uppercase tracking-[0.28em] text-muted-foreground/70">
+      <div className="mb-0.5 text-[10px] uppercase tracking-[0.12em] text-muted-foreground/70">
         {dateLabel}
       </div>
       <div className="border-t border-border/60 pt-0">
@@ -2976,6 +3334,7 @@ type QueryTableRow = {
   spillBytes: string;
   spillBytesValue: number;
   endTimeMs: number;
+  queryText: string | null;
 };
 
 function buildQueryTableRows(queries: WarehouseQuery[]): QueryTableRow[] {
@@ -3012,6 +3371,7 @@ function buildQueryTableRows(queries: WarehouseQuery[]): QueryTableRow[] {
       spillBytes: formatBytes(query.spill_bytes),
       spillBytesValue,
       endTimeMs,
+      queryText: query.query_text ?? null,
     };
   });
 }
@@ -3064,10 +3424,10 @@ function renderNumericHeader(
             direction: isActive && sortState.direction === "desc" ? "asc" : "desc",
           })
         }
-        className="flex items-center gap-1 uppercase tracking-[0.24em]"
+        className="flex items-center gap-1 uppercase tracking-[0.12em]"
       >
         <span>{label}</span>
-        <span className="text-[8px] text-muted-foreground/70">{indicator}</span>
+        <span className="text-[10px] text-muted-foreground/70">{indicator}</span>
       </button>
     </th>
   );
@@ -3212,7 +3572,7 @@ function TimelineLane({
   activeSourceFilter: string | null;
 }) {
   return (
-    <div className="text-[9px]">
+    <div className="text-[10px]">
       <div className="relative" style={{ height: QUERY_LANE_HEIGHT }}>
         {items.map((item) => (
           <TimelineSpan
@@ -3221,10 +3581,10 @@ function TimelineLane({
             colorMode={colorMode}
             scale={scale}
             onHighlight={onHighlight}
-            isDimmed={
+            isDimmed={Boolean(
               (activeUserFilter && item.user !== activeUserFilter) ||
-              (activeSourceFilter && item.source !== activeSourceFilter)
-            }
+                (activeSourceFilter && item.source !== activeSourceFilter),
+            )}
           />
         ))}
       </div>

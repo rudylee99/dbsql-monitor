@@ -19,7 +19,7 @@ export function Navbar({
   return (
     <header
       className={cn(
-        "z-50 bg-background/80 backdrop-blur-sm border-b",
+        "relative z-50 bg-background/80 backdrop-blur-sm border-b",
         className,
       )}
     >

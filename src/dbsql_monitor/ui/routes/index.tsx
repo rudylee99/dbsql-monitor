@@ -45,11 +45,20 @@ function Index() {
         containerClassName="h-10 px-6"
       />
 
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-6 py-8">
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-6 py-8">
+        <div className="space-y-1">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
+            Warehouse overview
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Monitor SQL warehouse status and recent query activity. Updates
+            every 15 seconds.
+          </p>
+        </div>
         <ErrorBoundary
           fallback={
-            <div className="rounded-2xl border bg-card/70 p-6 text-sm text-destructive">
-              Unable to load warehouses.
+            <div className="rounded-2xl border border-destructive/30 bg-destructive/5 p-6 text-sm text-destructive">
+              Unable to load warehouses. Check your connection and try again.
             </div>
           }
         >

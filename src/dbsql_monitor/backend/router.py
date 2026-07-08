@@ -1,3 +1,4 @@
+import re
 import time
 from typing import Annotated
 
@@ -20,6 +21,49 @@ from .dependencies import get_obo_ws
 from .config import conf
 
 api = APIRouter(prefix=conf.api_prefix)
+
+_GUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+_PRINCIPAL_CACHE_TTL_S = 300.0
+_principal_cache: dict[str, object] = {"ts": 0.0, "names": {}}
+
+
+def _principal_name_map(ws: WorkspaceClient) -> dict[str, str]:
+    """Map service-principal application IDs (GUIDs) to display names.
+
+    Warehouse owners and query users are reported as SP application-id GUIDs;
+    human users already come through as emails. Cached with a short TTL to keep
+    request latency low.
+    """
+    now = time.monotonic()
+    cached_ts = float(_principal_cache["ts"])
+    cached_names = _principal_cache["names"]
+    if cached_names and now - cached_ts < _PRINCIPAL_CACHE_TTL_S:
+        return cached_names  # type: ignore[return-value]
+
+    names: dict[str, str] = {}
+    try:
+        for sp in ws.service_principals.list():
+            if sp.display_name and sp.application_id:
+                names[sp.application_id.lower()] = sp.display_name
+    except Exception:
+        # On failure keep any prior cache rather than raising; callers fall back
+        # to the raw GUID.
+        return cached_names if cached_names else {}  # type: ignore[return-value]
+
+    _principal_cache["ts"] = now
+    _principal_cache["names"] = names
+    return names
+
+
+def _resolve_principal(value: str | None, name_map: dict[str, str]) -> str | None:
+    if not value:
+        return value
+    if _GUID_RE.match(value.strip()):
+        return name_map.get(value.strip().lower(), value)
+    return value
 
 
 @api.get("/version", response_model=VersionOut, operation_id="version")
@@ -49,6 +93,7 @@ def workspace_context(
 @api.get("/warehouses", response_model=list[WarehouseOut], operation_id="listWarehouses")
 def list_warehouses(obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)]):
     warehouses: list[WarehouseOut] = []
+    name_map = _principal_name_map(obo_ws)
 
     for warehouse in obo_ws.warehouses.list():
         if not warehouse.id:
@@ -68,7 +113,7 @@ def list_warehouses(obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)]):
                 warehouse_type=warehouse.warehouse_type.value
                 if warehouse.warehouse_type
                 else None,
-                creator_name=warehouse.creator_name,
+                creator_name=_resolve_principal(warehouse.creator_name, name_map),
             )
         )
 
@@ -88,6 +133,7 @@ def list_warehouses_metrics(
 ):
     warehouses = list(obo_ws.warehouses.list())
     warehouse_ids = [warehouse.id for warehouse in warehouses if warehouse.id]
+    name_map = _principal_name_map(obo_ws)
     bucket_count = max(1, min(bucket_count, 60))
     period_minutes = max(5, min(period_minutes, 240))
 
@@ -173,7 +219,7 @@ def list_warehouses_metrics(
                 warehouse_type=warehouse.warehouse_type.value
                 if warehouse.warehouse_type
                 else None,
-                creator_name=warehouse.creator_name,
+                creator_name=_resolve_principal(warehouse.creator_name, name_map),
                 activity=activity,
                 activity_window_minutes=period_minutes,
                 activity_bucket_ms=bucket_ms,
@@ -328,6 +374,7 @@ def warehouse_queries(
     )
     queries = response.res or []
     results: list[WarehouseQueryOut] = []
+    name_map = _principal_name_map(obo_ws)
     dashboard_names: dict[str, str] = {}
     query_names: dict[str, str] = {}
 
@@ -450,7 +497,7 @@ def warehouse_queries(
                 end_time_ms=end_ms,
                 queued_start_time_ms=queue_start_ms,
                 queued_end_time_ms=queue_end_ms,
-                user_name=query.user_name,
+                user_name=_resolve_principal(query.user_name, name_map),
                 query_text=query.query_text,
                 source=query_source_label or query.client_application or "Unknown",
                 source_name=source_name,
